@@ -7,6 +7,34 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+const readEnv = (name) => {
+  const value = process.env[name];
+  return typeof value === "string" && value.trim() ? value.trim() : "";
+};
+
+const isProduction = process.env.NODE_ENV === "production";
+const missingAdminVars = ["ADMIN_PASSWORD", "SESSION_SECRET"].filter((name) => !readEnv(name));
+if (isProduction && missingAdminVars.length) {
+  throw new Error(
+    `Missing required Railway environment variable${missingAdminVars.length === 1 ? "" : "s"}: ${missingAdminVars.join(", ")}`
+  );
+}
+if (!isProduction && missingAdminVars.length) {
+  console.warn(`Admin access disabled. Missing environment variables: ${missingAdminVars.join(", ")}`);
+}
+
+const smtpRequiredVars = ["SMTP_HOST", "SMTP_USER", "SMTP_PASS", "NOTIFY_EMAIL"];
+const missingSmtpVars = smtpRequiredVars.filter((name) => !readEnv(name));
+const smtpConfigured = missingSmtpVars.length === 0;
+if (!smtpConfigured && smtpRequiredVars.some((name) => readEnv(name))) {
+  console.warn(`Email notifications are disabled. Missing SMTP environment variable(s): ${missingSmtpVars.join(", ")}`);
+}
+
+const port = Number(process.env.PORT || 3000);
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error(`Invalid PORT value: ${JSON.stringify(process.env.PORT)}. Configure PORT as an integer from 1 to 65535.`);
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const db = new Database(path.join(__dirname, "responses.sqlite"));
@@ -62,7 +90,7 @@ app.post("/api/respond", rateLimit({ windowMs: 60_000, limit: 5 }), (req, res) =
   const result = db.prepare("INSERT INTO responses (answer, message, survey_answers, date_interest) VALUES (?, ?, ?, ?)")
     .run(answer, message, JSON.stringify(cleanAnswers), dateInterest);
   const response = db.prepare("SELECT id, answer, message, survey_answers, date_interest, created_at FROM responses WHERE id = ?").get(result.lastInsertRowid);
-  if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS && process.env.NOTIFY_EMAIL) {
+  if (smtpConfigured) {
     const transporter = nodemailer.createTransport({ host: process.env.SMTP_HOST, port: Number(process.env.SMTP_PORT || 587), secure: String(process.env.SMTP_SECURE || "false") === "true", auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } });
     const labels = { connection: ["Good friends", "Special connection", "Still figuring it out", "Could be something more"], appreciation: ["Laughter and fun", "Comfort and understanding", "Care and attention", "Had not thought about it"], possibility: ["Yes", "Maybe/unsure", "No, friends", "Prefer not to say yet"], wish: ["Keep friendship", "Get closer and see", "Open to romance", "Not sure"], pace: ["Slowly", "Try a date", "Remain friends", "Need more time"] };
     const surveyText = Object.entries(cleanAnswers).map(([key, value]) => `${key}: ${labels[key][value]}`).join("\n");
@@ -72,10 +100,10 @@ app.post("/api/respond", rateLimit({ windowMs: 60_000, limit: 5 }), (req, res) =
 });
 
 app.post("/api/admin/login", rateLimit({ windowMs: 15 * 60_000, limit: 8 }), (req, res) => {
-  if (!process.env.ADMIN_PASSWORD || !process.env.SESSION_SECRET) {
+  if (!readEnv("ADMIN_PASSWORD") || !readEnv("SESSION_SECRET")) {
     return res.status(503).json({ error: "Admin access is not configured yet." });
   }
-  if (!secureEqual(req.body?.password, process.env.ADMIN_PASSWORD)) {
+  if (!secureEqual(req.body?.password, readEnv("ADMIN_PASSWORD"))) {
     return res.status(401).json({ error: "Incorrect password." });
   }
   const token = crypto.randomBytes(32).toString("hex");
@@ -97,5 +125,4 @@ app.post("/api/admin/logout", adminOnly, (req, res) => {
   res.json({ ok: true });
 });
 
-const port = Number(process.env.PORT || 3000);
 app.listen(port, "0.0.0.0", () => console.log(`Rose Question Site listening on ${port}`));
